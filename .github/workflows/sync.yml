@@ -1,0 +1,39 @@
+name: sync
+
+on:
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+          MIRRORS: ${{ secrets.MIRRORS }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          git config --global url."https://x-access-token:${GH_TOKEN}@github.com/${OWNER}/".insteadOf "https://github.com/${OWNER}/"
+          gh api "repos/${OWNER}/mirror-sync-core/tarball/main" > core.tgz
+          mkdir core && tar xzf core.tgz -C core --strip-components=1
+          bash core/scripts/mirror-sync-all.sh
+
+  # 公開リポジトリの schedule は 60 日コミットが無いと止められるので、毎回有効化し直す
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'schedule'
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/sync.yml/enable"

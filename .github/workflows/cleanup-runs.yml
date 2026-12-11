@@ -1,0 +1,44 @@
+name: cleanup-runs
+
+# Actions の実行履歴（ログ込み）を定期的に消す。公開リポジトリなのでログを長く残さない。
+# 終わった実行だけが対象で、実行中・待機中のものは消さない。
+
+on:
+  schedule:
+    - cron: '17 19 * * *'   # 毎日 04:17 JST
+  workflow_dispatch:
+    inputs:
+      keep_days:
+        description: '何日分を残すか（0 = 終わったものは全部消す）'
+        default: '3'
+      dry_run:
+        description: '消さずに件数だけ表示する'
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          KEEP_DAYS: ${{ inputs.keep_days || '3' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          cutoff=$(date -u -d "-${KEEP_DAYS} days" +%Y-%m-%dT%H:%M:%SZ)
+          gh api --paginate "repos/$REPO/actions/runs?status=completed&created=%3C$cutoff&per_page=100" \
+            --jq '.workflow_runs[] | "\(.id)\t\(.name)\t\(.created_at)"' > runs.tsv
+          total=$(wc -l < runs.tsv)
+          echo "対象: ${cutoff} より前に作られた終了済みの実行 ${total} 件"
+          if [ "$DRY_RUN" = "true" ]; then cut -f2 runs.tsv | sort | uniq -c; exit 0; fi
+          ok=0; ng=0
+          while IFS=$'\t' read -r id name created; do
+            if gh api -X DELETE "repos/$REPO/actions/runs/$id" >/dev/null 2>&1; then ok=$((ok+1)); else ng=$((ng+1)); fi
+          done < runs.tsv
+          echo "削除 ${ok} 件 / 失敗 ${ng} 件"
+          [ "$ng" -eq 0 ]
